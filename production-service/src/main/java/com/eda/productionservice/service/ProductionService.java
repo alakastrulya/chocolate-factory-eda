@@ -1,6 +1,8 @@
 package com.eda.productionservice.service;
 
 import com.eda.productionservice.event.Events;
+import com.eda.productionservice.messaging.IdempotencyGuard;
+import com.eda.productionservice.messaging.OutboxWriter;
 import com.eda.productionservice.model.Batch;
 import com.eda.productionservice.model.BatchStatus;
 import com.eda.productionservice.model.ProductionLine;
@@ -8,7 +10,6 @@ import com.eda.productionservice.repository.BatchRepository;
 import com.eda.productionservice.repository.ProductionLineRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -19,38 +20,52 @@ public class ProductionService {
 
     private final ProductionLineRepository lines;
     private final BatchRepository batches;
-    private final KafkaTemplate<String, Object> kafka;
+    private final OutboxWriter outbox;
+    private final IdempotencyGuard idempotency;
 
     public ProductionService(ProductionLineRepository lines, BatchRepository batches,
-                             KafkaTemplate<String, Object> kafka) {
+                             OutboxWriter outbox, IdempotencyGuard idempotency) {
         this.lines = lines;
         this.batches = batches;
-        this.kafka = kafka;
+        this.outbox = outbox;
+        this.idempotency = idempotency;
     }
 
     @Transactional
-    public void produce(Events.IngredientsReserved e) {
-        String key = e.orderId().toString();
-        ProductionLine line = lines.findFirstByCandyType(e.candyType()).orElse(null);
-
-        if (line == null || line.getRemainingCapacity() < e.quantity()) {
-            String reason = line == null
-                    ? "No production line for " + e.candyType()
-                    : line.getName() + " capacity exceeded (requested " + e.quantity()
-                      + ", remaining today " + line.getRemainingCapacity() + ")";
-            batches.save(new Batch(e.orderId(), line == null ? null : line.getName(), e.candyType(),
-                    e.quantity(), BatchStatus.FAILED, reason));
-            kafka.send(Events.PRODUCTION_FAILED, key,
-                    new Events.ProductionFailed(e.orderId(), e.candyType(), e.quantity(), reason));
-            log.info("Order #{} -> {} ({})", e.orderId(), Events.PRODUCTION_FAILED, reason);
+    public void produce(String eventId, String topic, Events.IngredientsReserved e) {
+        if (!idempotency.firstTime(eventId, topic)) {
+            return;
+        }
+        if (batches.existsByOrderId(e.orderId())) {   // бизнес-ключ: партия под заказ уже есть
+            log.info("Order #{}: batch already exists, skipped", e.orderId());
             return;
         }
 
-        line.produce(e.quantity());
+        ProductionLine line = lines.findFirstByCandyType(e.candyType()).orElse(null);
+        if (line == null) {
+            fail(e, null, "No production line for " + e.candyType());
+            return;
+        }
+
+        // Проверка и списание мощности — одним атомарным UPDATE.
+        int updated = lines.takeCapacity(e.candyType(), e.quantity());
+        if (updated == 0) {
+            fail(e, line.getName(), line.getName() + " capacity exceeded (requested " + e.quantity() + ")");
+            return;
+        }
+
         Batch batch = batches.save(new Batch(e.orderId(), line.getName(), e.candyType(),
                 e.quantity(), BatchStatus.COMPLETED, null));
-        kafka.send(Events.PRODUCTION_COMPLETED, key,
+        outbox.add(Events.PRODUCTION_COMPLETED, e.orderId(),
                 new Events.ProductionCompleted(e.orderId(), e.candyType(), e.quantity(), line.getName(), batch.getId()));
-        log.info("Order #{} -> {} (batch #{} on {})", e.orderId(), Events.PRODUCTION_COMPLETED, batch.getId(), line.getName());
+        log.info("Order #{} -> {} (batch #{} on {})", e.orderId(), Events.PRODUCTION_COMPLETED,
+                batch.getId(), line.getName());
+    }
+
+    private void fail(Events.IngredientsReserved e, String lineName, String reason) {
+        batches.save(new Batch(e.orderId(), lineName, e.candyType(), e.quantity(), BatchStatus.FAILED, reason));
+        outbox.add(Events.PRODUCTION_FAILED, e.orderId(),
+                new Events.ProductionFailed(e.orderId(), e.candyType(), e.quantity(), reason));
+        log.info("Order #{} -> {} ({})", e.orderId(), Events.PRODUCTION_FAILED, reason);
     }
 }

@@ -23,7 +23,8 @@ public class ProductionLine {
         this.remainingCapacity = dailyCapacity;
     }
 
-    public void produce(int qty) { this.remainingCapacity -= qty; }
+    // Метода produce() больше нет: мощность списывает атомарный SQL
+    // ProductionLineRepository.takeCapacity(), а не Java-код.
 
     public Long getId() { return id; }
     public String getName() { return name; }

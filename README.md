@@ -155,6 +155,19 @@ kafka-consumer-groups --bootstrap-server localhost:9092 --describe --group produ
 
 Порядок: выбрать режим → сбросить данные → запустить сервисы → Postman *6. Race demo* → *Burst* → через ~2 с *Audit*.
 
+## Надёжность событий (этап 2)
+
+- **Transactional Outbox.** Сервисы не вызывают `kafka.send()` из бизнес-кода. Событие пишется в таблицу `outbox_events` в той же транзакции, что и данные, а `OutboxPublisher` раз в 500 мс отправляет неотправленные строки в Kafka (`FOR UPDATE SKIP LOCKED`). `GET :8081|:8082|:8083/api/outbox` — что лежит в ящике.
+- **Идемпотентные потребители.** У каждого события есть `eventId` (заголовок Kafka). Потребитель в той же транзакции делает `INSERT INTO processed_events ... ON CONFLICT DO NOTHING`: 0 строк = дубль, пропускаем.
+- **Dead letter topics.** 10 неудачных попыток или битый JSON → сообщение уходит в `<топик>.DLT`.
+- **Мощность линий** списывается атомарным `UPDATE ... WHERE remaining_capacity >= :qty`; Production обрабатывает 3 партии параллельно.
+
+Демо:
+1. *Kafka упала*: `brew services stop kafka` → Postman *Place 1 order* → заказ `PENDING`, в `/api/outbox` `pending: 1` → `brew services start kafka` → через несколько секунд заказ идёт дальше.
+2. *Дубли*: остановить Notification → `kafka-consumer-groups --bootstrap-server localhost:9092 --group notification-service-group --reset-offsets --to-earliest --all-topics --execute` → запустить → уведомлений столько же, в логе `Duplicate event ... skipped`.
+3. *Битое сообщение*: `kafka-console-producer --bootstrap-server localhost:9092 --topic order.placed`, ввести `not json` → `kafka-console-consumer --bootstrap-server localhost:9092 --topic order.placed.DLT --from-beginning --property print.headers=true`.
+4. *Мощность линии*: Postman *Burst - 6 x 50 CARAMEL* → 4 партии COMPLETED, 2 FAILED, `remaining_capacity = 0`, ингредиенты двух заказов вернулись на склад.
+
 ## Сброс данных
 
 Остановить сервисы, удалить и заново создать 4 базы (pgAdmin или `dropdb`/`createdb`), запустить сервисы — Flyway создаст таблицы и начальные данные.
@@ -179,4 +192,4 @@ for db in orders_db warehouse_db production_db notification_db; do dropdb -U pos
 **Плюсы:** слабая связанность, расширяемость, устойчивость к падениям, независимое масштабирование.
 **Минусы:** сложнее отладка, eventual consistency, дубликаты и порядок событий, больше инфраструктуры.
 
-**Что можно улучшить:** transactional outbox против dual-write, dead-letter queue.
+

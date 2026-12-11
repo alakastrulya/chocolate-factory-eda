@@ -2,6 +2,8 @@ package com.eda.warehouseservice.service;
 
 import com.eda.warehouseservice.event.Events;
 import com.eda.warehouseservice.exception.OptimisticConflictException;
+import com.eda.warehouseservice.messaging.IdempotencyGuard;
+import com.eda.warehouseservice.messaging.OutboxWriter;
 import com.eda.warehouseservice.model.*;
 import com.eda.warehouseservice.repository.IngredientRepository;
 import com.eda.warehouseservice.repository.RecipeItemRepository;
@@ -10,7 +12,6 @@ import com.eda.warehouseservice.repository.StockMovementRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -30,7 +31,8 @@ public class WarehouseService {
     private final RecipeItemRepository recipes;
     private final ReservationRepository reservations;
     private final StockMovementRepository movements;
-    private final KafkaTemplate<String, Object> kafka;
+    private final OutboxWriter outbox;
+    private final IdempotencyGuard idempotency;
 
     private final LockingMode mode;
     private final long thinkTimeMs;
@@ -41,7 +43,7 @@ public class WarehouseService {
 
     public WarehouseService(IngredientRepository ingredients, RecipeItemRepository recipes,
                             ReservationRepository reservations, StockMovementRepository movements,
-                            KafkaTemplate<String, Object> kafka,
+                            OutboxWriter outbox, IdempotencyGuard idempotency,
                             PlatformTransactionManager txManager,
                             @Value("${warehouse.locking-mode:PESSIMISTIC}") LockingMode mode,
                             @Value("${warehouse.demo.think-time-ms:0}") long thinkTimeMs) {
@@ -49,7 +51,8 @@ public class WarehouseService {
         this.recipes = recipes;
         this.reservations = reservations;
         this.movements = movements;
-        this.kafka = kafka;
+        this.outbox = outbox;
+        this.idempotency = idempotency;
         this.mode = mode;
         this.thinkTimeMs = thinkTimeMs;
 
@@ -64,39 +67,34 @@ public class WarehouseService {
 
     public LockingMode getMode() { return mode; }
 
-    /** Что отправить в Kafka после успешного коммита. */
-    private record Outgoing(String topic, Object payload) { }
-
     /**
      * Точка входа: вызывается слушателем Kafka на каждое событие OrderPlaced.
-     *
-     * 1) Всё, что меняет базу, делаем внутри одной транзакции.
-     * 2) Событие отправляем в Kafka только ПОСЛЕ коммита: иначе при откате
-     *    (конфликт, сбой) другие сервисы получили бы событие о том,
-     *    чего в базе на самом деле нет.
+     * Всё — проверка дубля, списание, журнал, резерв и исходящее событие —
+     * делается в ОДНОЙ транзакции. Исходящее событие пишется в outbox_events,
+     * в Kafka его отправит OutboxPublisher после коммита.
      */
-    public void reserve(Events.OrderPlaced order) {
+    public void reserve(String eventId, String topic, Events.OrderPlaced order) {
         TransactionTemplate tx = (mode == LockingMode.SERIALIZABLE) ? serializableTx : readCommittedTx;
-
-        Outgoing outgoing = tx.execute(status -> reserveInTransaction(order));
-
-        if (outgoing != null) {
-            kafka.send(outgoing.topic(), order.orderId().toString(), outgoing.payload());
-        }
+        tx.executeWithoutResult(status -> reserveInTransaction(eventId, topic, order));
     }
 
-    private Outgoing reserveInTransaction(Events.OrderPlaced order) {
+    private void reserveInTransaction(String eventId, String topic, Events.OrderPlaced order) {
         Long orderId = order.orderId();
 
-        // Идемпотентность: это событие уже обработано (Kafka доставила повторно).
+        // Защита 1: это событие (этот eventId) уже обработано.
+        if (!idempotency.firstTime(eventId, topic)) {
+            return;
+        }
+        // Защита 2 (бизнес-ключ): резерв под этот заказ уже есть.
         if (reservations.existsByOrderId(orderId)) {
-            log.info("Order #{}: already reserved, duplicate event skipped", orderId);
-            return null;
+            log.info("Order #{}: already reserved, skipped", orderId);
+            return;
         }
 
         List<RecipeItem> recipe = recipes.findByCandyType(order.candyType());
         if (recipe.isEmpty()) {
-            return shortage(order, "Unknown candy type " + order.candyType());
+            shortage(order, "Unknown candy type " + order.candyType());
+            return;
         }
 
         // Сколько граммов каждого ингредиента нужно. TreeMap = ключи по алфавиту.
@@ -121,7 +119,8 @@ public class WarehouseService {
             }
         });
         if (!missing.isEmpty()) {
-            return shortage(order, "Not enough ingredients: " + String.join(", ", missing));
+            shortage(order, "Not enough ingredients: " + String.join(", ", missing));
+            return;
         }
 
         // «Окно гонки»: пауза между чтением и записью, чтобы на демо
@@ -154,16 +153,15 @@ public class WarehouseService {
 
         String details = String.join(", ", used);
         reservations.save(new Reservation(orderId, order.candyType(), order.quantity(), details));
-        log.info("Order #{} [{}] -> {} ({})", orderId, mode, Events.INGREDIENTS_RESERVED, details);
-
-        return new Outgoing(Events.INGREDIENTS_RESERVED,
+        outbox.add(Events.INGREDIENTS_RESERVED, orderId,
                 new Events.IngredientsReserved(orderId, order.candyType(), order.quantity(), details));
+        log.info("Order #{} [{}] -> {} ({})", orderId, mode, Events.INGREDIENTS_RESERVED, details);
     }
 
-    private Outgoing shortage(Events.OrderPlaced order, String reason) {
-        log.info("Order #{} [{}] -> {} ({})", order.orderId(), mode, Events.INGREDIENTS_SHORTAGE, reason);
-        return new Outgoing(Events.INGREDIENTS_SHORTAGE,
+    private void shortage(Events.OrderPlaced order, String reason) {
+        outbox.add(Events.INGREDIENTS_SHORTAGE, order.orderId(),
                 new Events.IngredientsShortage(order.orderId(), order.candyType(), order.quantity(), reason));
+        log.info("Order #{} [{}] -> {} ({})", order.orderId(), mode, Events.INGREDIENTS_SHORTAGE, reason);
     }
 
     private void pauseForDemo() {
@@ -179,7 +177,10 @@ public class WarehouseService {
 
     /** Производство успешно: резерв израсходован. */
     @Transactional
-    public void markUsed(Long orderId) {
+    public void markUsed(String eventId, String topic, Long orderId) {
+        if (!idempotency.firstTime(eventId, topic)) {
+            return;
+        }
         reservations.findByOrderId(orderId).ifPresent(r -> {
             if (r.getStatus() == ReservationStatus.RESERVED) {
                 r.setStatus(ReservationStatus.CONSUMED);
@@ -190,7 +191,10 @@ public class WarehouseService {
 
     /** Компенсация саги: производство не удалось — возвращаем ингредиенты на склад. */
     @Transactional
-    public void returnToStock(Long orderId) {
+    public void returnToStock(String eventId, String topic, Long orderId) {
+        if (!idempotency.firstTime(eventId, topic)) {
+            return;
+        }
         reservations.findByOrderId(orderId).ifPresent(r -> {
             // Возвращаем только один раз: повторное событие ProductionFailed ничего не сделает.
             if (r.getStatus() != ReservationStatus.RESERVED) {

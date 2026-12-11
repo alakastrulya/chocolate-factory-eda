@@ -17,10 +17,11 @@ spring:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
     producer:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
-      # events are sent as Java objects -> converted to JSON automatically
-      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+      # в Kafka уходит уже готовая JSON-строка из outbox_events
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
       properties:
-        spring.json.add.type.headers: false
+        # если брокер недоступен, send() ждёт не 60 с (по умолчанию), а 5 с
+        max.block.ms: 5000
     consumer:
       group-id: notification-service-group
       auto-offset-reset: earliest

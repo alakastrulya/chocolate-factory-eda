@@ -17,10 +17,11 @@ spring:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
     producer:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
-      # events are sent as Java objects -> converted to JSON automatically
-      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+      # в Kafka уходит уже готовая JSON-строка из outbox_events
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
       properties:
-        spring.json.add.type.headers: false
+        # если брокер недоступен, send() ждёт не 60 с (по умолчанию), а 5 с
+        max.block.ms: 5000
     listener:
       # 3 потока-потребителя = по одному на каждую из 3 партиций.
       # Именно из-за них заказы обрабатываются ОДНОВРЕМЕННО и возникает гонка.
@@ -37,6 +38,10 @@ warehouse:
   demo:
     # пауза между «прочитал остаток» и «записал новый» (только для демо гонки)
     think-time-ms: 500
+
+outbox:
+  # как часто OutboxPublisher проверяет таблицу outbox_events
+  poll-interval-ms: 500
 
 logging:
   level:
