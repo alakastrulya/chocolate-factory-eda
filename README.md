@@ -1,23 +1,42 @@
-# 🍫 Chocolate Factory — Event-Driven Architecture
+# 🍫 Chocolate Factory — data-intensive приложение
 
-Учебный проект (Task 6): система из 4 микросервисов на **Spring Boot**, которые общаются асинхронно через **Apache Kafka**. У каждого сервиса своя база **PostgreSQL**.
+Финальный проект по курсу **Data-Intensive Application Development** (high-load systems). Вырос из Task 6 (Event-Driven Architecture): 4 микросервиса на **Spring Boot**, которые общаются асинхронно через **Apache Kafka**, у каждого своя база **PostgreSQL**.
 
 Магазин заказывает партию конфет → склад резервирует ингредиенты по рецепту → производственная линия варит партию → заказ завершается. Если что-то пошло не так, ингредиенты возвращаются на склад (Saga с компенсацией).
 
-![Architecture](architecture-diagram-simple.jpg)
+![Architecture](docs/architecture.png)
+
+Диаграмма в векторе: [`docs/architecture.svg`](docs/architecture.svg). Она генерируется скриптом `docs/generate-architecture.py` (`python3 docs/generate-architecture.py docs/architecture.svg`). Первая, упрощённая версия из Task 6 — `architecture-diagram-simple.jpg`.
 
 ---
 
-## Соответствие требованиям задания
+## Темы курса → где в коде → как показать
 
-| Требование | Как выполнено |
-|---|---|
-| ≥ 4 независимых сервиса | Order, Warehouse, Production, Notification |
-| У каждого своя БД | `orders_db`, `warehouse_db`, `production_db`, `notification_db` |
-| Kafka как брокер | Apache Kafka (локально, `localhost:9092`) |
-| ≥ 2 producer | **3**: Order, Warehouse, Production |
-| ≥ 3 consumer | **4**: Order, Warehouse, Production, Notification |
-| ≥ 2 бизнес-события | **5**: OrderPlaced, IngredientsReserved, IngredientsShortage, ProductionCompleted, ProductionFailed |
+| Тема | Что реализовано | Где смотреть | Демо (Postman / терминал) |
+|---|---|---|---|
+| **Foundations** (reliability, scalability, maintainability) | 4 независимых сервиса, outbox + повторы + DLT, 3 партиции на топик и 3 потока-потребителя, миграции Flyway вместо ручной схемы | вся структура, `*/config/`, `*/messaging/` | остановить Kafka или сервис — заказ всё равно доходит |
+| **Data models & query languages** | реляционная модель (заказы, склад, рецепты), документная внутри PostgreSQL (`candy_catalog` JSONB), агрегатные SQL-отчёты с `FILTER` | `*/db/migration/`, `ReportController`, `CatalogRepository` | папки 8 и 9 |
+| **Storage & retrieval** | B-tree индекс `candy_orders(customer_name)`, частичный индекс outbox, GIN по JSONB, `EXPLAIN ANALYZE` на 200 000 строк | `order V3`, `order V2`, `warehouse V6`, `sql/explain-demo.sql` | `psql -U postgres -d orders_db -f sql/explain-demo.sql` |
+| **Encoding & evolution** | JSON (Jackson); заголовки `eventId`, `eventType`, `schemaVersion`; `OrderPlaced` v1 → v2 c forward и backward совместимостью; сравнение размера с Avro (99 vs 29 байт) | `*/messaging/OutboxPublisher`, `KafkaRecords`, `warehouse .../event/Events.java`, `NotificationEventListener` | папка 9, `kafka-console-consumer ... --property print.headers=true` |
+| **Replication** | streaming-реплика PostgreSQL `:5433`, чтение отчётов с реплики, fallback на primary, read-your-writes через LSN, failover (promote) | `replication/*.sh`, `order .../replication/ReplicaReader` | папка 8 |
+| **Partitioning** | Kafka: 3 партиции, ключ `orderId`; PostgreSQL: `stock_movements` RANGE по месяцам, `notifications` HASH по `order_id` | `warehouse V5`, `notification V3`, `KafkaTopicsConfig` | `psql -U postgres -d warehouse_db -f sql/partition-demo.sql` |
+| **Transactions** | 4 режима списания на складе (NAIVE / SERIALIZABLE / PESSIMISTIC `FOR UPDATE` / OPTIMISTIC `version`), атомарный `UPDATE ... WHERE`, бизнес-данные + outbox + processed_events в одной транзакции | `WarehouseService`, `IngredientRepository`, `ProductionLineRepository` | папка 6 (*Burst* + *Audit*) |
+| **Distributed systems** | частичные отказы (Kafka, сервис, реплика недоступны), повторы, таймауты `send().get(5s)`, at-least-once + идемпотентность, DLT | `OutboxPublisher`, `IdempotencyGuard`, `KafkaErrorConfig` | папка 7 |
+| **Consistency & consensus** | eventual consistency между сервисами (Saga), read-your-writes на реплике, порядок событий одного заказа через ключ партиции; консенсус — Kafka KRaft (Raft) | `OrderService.applyEvent` (state machine), `ReplicaReader` | папки 7 и 8 |
+| **Event-driven architecture** | 5 событий, 3 producer, 4 consumer, choreography-saga с компенсацией, transactional outbox | `*/kafka/`, `*/messaging/` | папки 1–5, 7 |
+
+## Что будет, если что-то сломается
+
+| Отказ | Что происходит | Механизм |
+|---|---|---|
+| Kafka недоступна | заказ сохраняется, событие ждёт в `outbox_events` и уходит, когда Kafka вернётся | Transactional Outbox, `max.block.ms` 5 с |
+| Сервис упал посреди обработки | offset не закоммичен → после рестарта сообщение придёт снова | at-least-once + `processed_events` (дубль пропускается) |
+| Одно и то же событие пришло дважды | обработано один раз | `INSERT ... ON CONFLICT DO NOTHING` по `eventId` |
+| Битое сообщение | не блокирует партицию, уходит в `<topic>.DLT` | `DeadLetterPublishingRecoverer` |
+| Два заказа за последний фундук одновременно | успешен только тот, на который хватает | `FOR UPDATE` / `version` / SERIALIZABLE |
+| Реплика отстаёт или выключена | отчёт читается с primary | проверка LSN + fallback |
+| Primary упал | реплику можно сделать новым primary | `replication/promote-replica.sh` (ручной failover) |
+| Не хватило мощности линии | заказ `FAILED`, ингредиенты возвращаются | Saga: `production.failed` → компенсация на складе |
 
 ---
 
@@ -64,14 +83,17 @@ Docker не используется: Kafka и PostgreSQL установлены
 ## Структура проекта
 
 ```
-chocolate-factory/
+chocolate-factory-eda/
 ├── pom.xml                         # агрегатор: открывает 4 модуля одним проектом
 ├── order-service/
 ├── warehouse-service/
 ├── production-service/
 ├── notification-service/
 ├── chocolate-factory.postman_collection.json   # готовые запросы для Postman
-└── architecture-diagram-simple.jpg
+├── docs/architecture.svg|png          # архитектурная диаграмма (финальная)
+├── replication/                     # скрипты реплики PostgreSQL
+├── sql/                             # демо EXPLAIN и партиций
+└── architecture-diagram-simple.jpg  # первая версия диаграммы (Task 6)
 ```
 
 Внутри каждого сервиса:
@@ -159,7 +181,7 @@ kafka-consumer-groups --bootstrap-server localhost:9092 --describe --group produ
 
 - **Transactional Outbox.** Сервисы не вызывают `kafka.send()` из бизнес-кода. Событие пишется в таблицу `outbox_events` в той же транзакции, что и данные, а `OutboxPublisher` раз в 500 мс отправляет неотправленные строки в Kafka (`FOR UPDATE SKIP LOCKED`). `GET :8081|:8082|:8083/api/outbox` — что лежит в ящике.
 - **Идемпотентные потребители.** У каждого события есть `eventId` (заголовок Kafka). Потребитель в той же транзакции делает `INSERT INTO processed_events ... ON CONFLICT DO NOTHING`: 0 строк = дубль, пропускаем.
-- **Dead letter topics.** 10 неудачных попыток или битый JSON → сообщение уходит в `<топик>.DLT`.
+- **Dead letter topics.** 10 повторов с паузой 200 мс или битый JSON → сообщение уходит в `<топик>.DLT`.
 - **Мощность линий** списывается атомарным `UPDATE ... WHERE remaining_capacity >= :qty`; Production обрабатывает 3 партии параллельно.
 
 Демо:
