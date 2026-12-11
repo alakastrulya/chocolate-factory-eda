@@ -10,7 +10,8 @@ spring:
     password: ${DB_PASSWORD:postgres}
   jpa:
     hibernate:
-      ddl-auto: update
+      # схему создаёт Flyway (db/migration/*.sql), Hibernate её не трогает
+      ddl-auto: none
     open-in-view: false
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
@@ -20,11 +21,22 @@ spring:
       value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
       properties:
         spring.json.add.type.headers: false
+    listener:
+      # 3 потока-потребителя = по одному на каждую из 3 партиций.
+      # Именно из-за них заказы обрабатываются ОДНОВРЕМЕННО и возникает гонка.
+      concurrency: 3
     consumer:
       group-id: warehouse-service-group
       auto-offset-reset: earliest
       key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
       value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+
+warehouse:
+  # NAIVE | SERIALIZABLE | PESSIMISTIC | OPTIMISTIC — см. model/LockingMode.java
+  locking-mode: PESSIMISTIC
+  demo:
+    # пауза между «прочитал остаток» и «записал новый» (только для демо гонки)
+    think-time-ms: 500
 
 logging:
   level:

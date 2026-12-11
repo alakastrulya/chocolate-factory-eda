@@ -80,12 +80,14 @@ chocolate-factory/
 src/main/java/com/eda/<service>/
 ├── <Service>Application.java   # точка запуска (main)
 ├── web/                        # REST-контроллеры
-├── service/                    # бизнес-логика + отправка событий (PRODUCER) + DataSeeder
+├── service/                    # бизнес-логика + отправка событий (PRODUCER)
+├── config/                     # топики Kafka (3 партиции), обработка ошибок
 ├── kafka/                      # @KafkaListener (CONSUMER)
 ├── event/Events.java           # названия топиков + события (record)
 ├── model/                      # @Entity — таблицы БД
 └── repository/                 # JpaRepository — доступ к БД
 src/main/resources/application.yml   # порт, БД, Kafka, group-id
+src/main/resources/db/migration/     # SQL-схема БД (Flyway): V1__..., V2__...
 pom.xml                              # зависимости сервиса
 ```
 
@@ -98,7 +100,7 @@ pom.xml                              # зависимости сервиса
    brew services start kafka
    brew services list        # kafka → started
    ```
-2. PostgreSQL на порту 5432. В pgAdmin создать 4 базы: `orders_db`, `warehouse_db`, `production_db`, `notification_db`. Таблицы Spring создаст сам (`ddl-auto: update`).
+2. PostgreSQL на порту 5432. В pgAdmin создать 4 базы: `orders_db`, `warehouse_db`, `production_db`, `notification_db`. Таблицы создаст **Flyway** из SQL-файлов `src/main/resources/db/migration/` (у каждого сервиса свои). Если базы остались от прошлой версии (таблицы созданы Hibernate) — удалить и создать 4 базы заново, иначе Flyway откажется работать с непустой схемой.
 3. Логин/пароль БД по умолчанию `postgres` / `postgres`. Если другие — в IntelliJ: *Run → Edit Configurations → Environment variables*: `DB_USER=...;DB_PASSWORD=...`.
 4. IntelliJ IDEA → *File → Open* → папка проекта. Запустить:
    `OrderServiceApplication`, `WarehouseServiceApplication`, `ProductionServiceApplication`, `NotificationServiceApplication`
@@ -140,17 +142,24 @@ kafka-consumer-groups --bootstrap-server localhost:9092 --describe --group produ
 
 Демо устойчивости: остановить Production Service → отправить заказ (висит в `IN_PRODUCTION`, LAG = 1) → запустить снова → заказ становится `COMPLETED`.
 
+## Демо гонки: два заказа за последний фундук
+
+Режим списания задаётся в `warehouse-service/src/main/resources/application.yml` → `warehouse.locking-mode`:
+
+| Режим | Как работает | Результат burst-демо (6 × 20 PRALINE, фундука 500 г) |
+|---|---|---|
+| `NAIVE` | READ COMMITTED, прочитал → посчитал в Java → записал | все 6 зарезервированы (1200 г из 500!), `/api/audit` показывает `difference ≠ 0` — **lost update** |
+| `SERIALIZABLE` | тот же код, изоляция SERIALIZABLE | 2 резерва, остальные SHORTAGE; конфликт → PostgreSQL откатывает, Kafka повторяет |
+| `PESSIMISTIC` | `SELECT ... FOR UPDATE ORDER BY code` | 2 резерва, остальные ждут блокировку и видят свежий остаток |
+| `OPTIMISTIC` | `UPDATE ... WHERE version = ?`, 0 строк → конфликт → повтор | 2 резерва, остальные после повтора видят нехватку |
+
+Порядок: выбрать режим → сбросить данные → запустить сервисы → Postman *6. Race demo* → *Burst* → через ~2 с *Audit*.
+
 ## Сброс данных
 
-Вариант 1: остановить сервисы, удалить и заново создать 4 базы в pgAdmin, запустить сервисы.
-
-Вариант 2 (без пересоздания), Query Tool:
-```sql
--- warehouse_db
-UPDATE ingredients SET stock_grams = 5000 WHERE code IN ('COCOA', 'SUGAR', 'MILK');
-UPDATE ingredients SET stock_grams = 500  WHERE code = 'HAZELNUT';
--- production_db
-UPDATE production_lines SET remaining_capacity = daily_capacity;
+Остановить сервисы, удалить и заново создать 4 базы (pgAdmin или `dropdb`/`createdb`), запустить сервисы — Flyway создаст таблицы и начальные данные.
+```bash
+for db in orders_db warehouse_db production_db notification_db; do dropdb -U postgres $db; createdb -U postgres $db; done
 ```
 
 ---
@@ -170,4 +179,4 @@ UPDATE production_lines SET remaining_capacity = daily_capacity;
 **Плюсы:** слабая связанность, расширяемость, устойчивость к падениям, независимое масштабирование.
 **Минусы:** сложнее отладка, eventual consistency, дубликаты и порядок событий, больше инфраструктуры.
 
-**Что можно улучшить:** идемпотентность по `eventId`, transactional outbox против dual-write, dead-letter queue, миграции Flyway вместо `ddl-auto`.
+**Что можно улучшить:** transactional outbox против dual-write, dead-letter queue.

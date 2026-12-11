@@ -7,4 +7,5 @@ import java.util.Optional;
 
 public interface ReservationRepository extends JpaRepository<Reservation, Long> {
     Optional<Reservation> findByOrderId(Long orderId);
+    boolean existsByOrderId(Long orderId);
 }
