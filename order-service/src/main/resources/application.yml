@@ -28,6 +28,13 @@ spring:
       key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
       value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
 
+# Реплика PostgreSQL (см. replication/setup-replica.sh). Только для чтения отчётов.
+replica:
+  enabled: ${REPLICA_ENABLED:true}
+  url: ${REPLICA_DB_URL:jdbc:postgresql://localhost:5433/orders_db}
+  username: ${DB_USER:postgres}
+  password: ${DB_PASSWORD:postgres}
+
 outbox:
   # как часто OutboxPublisher проверяет таблицу outbox_events
   poll-interval-ms: 500

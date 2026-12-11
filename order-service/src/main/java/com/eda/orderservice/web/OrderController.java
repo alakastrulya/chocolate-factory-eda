@@ -1,9 +1,11 @@
 package com.eda.orderservice.web;
 
 import com.eda.orderservice.model.CandyOrder;
+import com.eda.orderservice.replication.ReplicaReader;
 import com.eda.orderservice.repository.CandyOrderRepository;
 import com.eda.orderservice.service.OrderService;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.ArrayList;
@@ -15,16 +17,26 @@ public class OrderController {
 
     private final OrderService orderService;
     private final CandyOrderRepository repository;
+    private final ReplicaReader replicaReader;
 
-    public OrderController(OrderService orderService, CandyOrderRepository repository) {
+    public OrderController(OrderService orderService, CandyOrderRepository repository,
+                           ReplicaReader replicaReader) {
         this.orderService = orderService;
         this.repository = repository;
+        this.replicaReader = replicaReader;
     }
 
+    /**
+     * Создать заказ. В заголовке ответа X-Commit-LSN — позиция журнала primary
+     * после коммита. Если передать её в отчёт (?minLsn=...), отчёт гарантированно
+     * увидит этот заказ: либо реплика уже догнала, либо чтение уйдёт на primary.
+     */
     @PostMapping
-    @ResponseStatus(HttpStatus.ACCEPTED)
-    public CandyOrder place(@RequestBody PlaceOrderRequest req) {
-        return orderService.placeOrder(req.customerName(), req.candyType().toUpperCase(), req.quantity());
+    public ResponseEntity<CandyOrder> place(@RequestBody PlaceOrderRequest req) {
+        CandyOrder order = orderService.placeOrder(req.customerName(), req.candyType().toUpperCase(), req.quantity());
+        return ResponseEntity.status(HttpStatus.ACCEPTED)
+                .header("X-Commit-LSN", replicaReader.currentPrimaryLsn())
+                .body(order);
     }
 
     /**
@@ -41,6 +53,14 @@ public class OrderController {
                     req.candyType().toUpperCase(), req.quantity()));
         }
         return created;
+    }
+
+    /** Один заказ — всегда с PRIMARY: клиент должен видеть свою только что сделанную запись. */
+    @GetMapping("/{id}")
+    public ResponseEntity<CandyOrder> one(@PathVariable Long id) {
+        return repository.findById(id)
+                .map(ResponseEntity::ok)
+                .orElse(ResponseEntity.notFound().build());
     }
 
     @GetMapping

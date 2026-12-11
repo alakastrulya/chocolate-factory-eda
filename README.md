@@ -168,6 +168,20 @@ kafka-consumer-groups --bootstrap-server localhost:9092 --describe --group produ
 3. *Битое сообщение*: `kafka-console-producer --bootstrap-server localhost:9092 --topic order.placed`, ввести `not json` → `kafka-console-consumer --bootstrap-server localhost:9092 --topic order.placed.DLT --from-beginning --property print.headers=true`.
 4. *Мощность линии*: Postman *Burst - 6 x 50 CARAMEL* → 4 партии COMPLETED, 2 FAILED, `remaining_capacity = 0`, ингредиенты двух заказов вернулись на склад.
 
+## Репликация (этап 3)
+
+PostgreSQL primary `:5432` → асинхронная реплика `:5433` (streaming replication, слот `replica_slot`). Скрипты — в папке `replication/`:
+
+```bash
+bash replication/setup-replica.sh      # поднять реплику (по гайду преподавателя)
+bash replication/teardown-replica.sh   # остановить и удалить реплику + слот
+bash replication/promote-replica.sh    # failover: сделать реплику новым primary
+```
+
+Order Service пишет в primary, а отчёты (`GET :8081/api/reports/orders-by-candy`, `/orders-by-status`) читает с реплики. Если реплика недоступна — читает с primary. `POST /api/orders` возвращает заголовок `X-Commit-LSN`; отчёт с `?minLsn=<он>` увидит этот заказ гарантированно (read-your-writes). `GET /api/orders/{id}` — всегда с primary.
+
+Демо lag: Postman *8. Replication* → *Pause* → *Place order* → отчёт с реплики заказа не видит, отчёт с `minLsn` видит (`source: primary`) → *Resume* → реплика догнала. `GET /api/replication/status` показывает `bytes_behind`.
+
 ## Сброс данных
 
 Остановить сервисы, удалить и заново создать 4 базы (pgAdmin или `dropdb`/`createdb`), запустить сервисы — Flyway создаст таблицы и начальные данные.

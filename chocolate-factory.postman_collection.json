@@ -580,6 +580,190 @@
           }
         }
       ]
+    },
+    {
+      "name": "8. Replication (primary :5432 -> replica :5433)",
+      "item": [
+        {
+          "name": "Replication status",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "http://localhost:8081/api/replication/status",
+              "protocol": "http",
+              "host": [
+                "localhost"
+              ],
+              "port": "8081",
+              "path": [
+                "api",
+                "replication",
+                "status"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Pause WAL replay on replica (fake lag)",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "http://localhost:8081/api/replication/pause",
+              "protocol": "http",
+              "host": [
+                "localhost"
+              ],
+              "port": "8081",
+              "path": [
+                "api",
+                "replication",
+                "pause"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Place order (see X-Commit-LSN header)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "http://localhost:8081/api/orders",
+              "protocol": "http",
+              "host": [
+                "localhost"
+              ],
+              "port": "8081",
+              "path": [
+                "api",
+                "orders"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"customerName\": \"Replica Test\",\n  \"candyType\": \"TRUFFLE\",\n  \"quantity\": 10\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Report from replica (stale while paused)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "http://localhost:8081/api/reports/orders-by-candy",
+              "protocol": "http",
+              "host": [
+                "localhost"
+              ],
+              "port": "8081",
+              "path": [
+                "api",
+                "reports",
+                "orders-by-candy"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Report with minLsn (read-your-writes)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "http://localhost:8081/api/reports/orders-by-candy?minLsn=PASTE_X_COMMIT_LSN",
+              "protocol": "http",
+              "host": [
+                "localhost"
+              ],
+              "port": "8081",
+              "path": [
+                "api",
+                "reports",
+                "orders-by-candy"
+              ],
+              "query": [
+                {
+                  "key": "minLsn",
+                  "value": "PASTE_X_COMMIT_LSN"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Order by id (always primary)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "http://localhost:8081/api/orders/1",
+              "protocol": "http",
+              "host": [
+                "localhost"
+              ],
+              "port": "8081",
+              "path": [
+                "api",
+                "orders",
+                "1"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Resume WAL replay",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "http://localhost:8081/api/replication/resume",
+              "protocol": "http",
+              "host": [
+                "localhost"
+              ],
+              "port": "8081",
+              "path": [
+                "api",
+                "replication",
+                "resume"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Report by status",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "http://localhost:8081/api/reports/orders-by-status",
+              "protocol": "http",
+              "host": [
+                "localhost"
+              ],
+              "port": "8081",
+              "path": [
+                "api",
+                "reports",
+                "orders-by-status"
+              ]
+            }
+          }
+        }
+      ]
     }
   ]
 }
