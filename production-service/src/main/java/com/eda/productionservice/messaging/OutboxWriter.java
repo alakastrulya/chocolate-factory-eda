@@ -28,12 +28,23 @@ public class OutboxWriter {
      */
     @Transactional(propagation = Propagation.MANDATORY)
     public void add(String topic, Long orderId, Object event) {
+        add(topic, orderId, event, 1);
+    }
+
+    /**
+     * То же, но с явной версией схемы события. Версию повышаем, когда меняется
+     * формат события (например, OrderPlaced v2 получил поле priority).
+     * Тип события = имя Java-класса record'а: OrderPlaced, IngredientsReserved...
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void add(String topic, Long orderId, Object event, int schemaVersion) {
         String payload;
         try {
             payload = objectMapper.writeValueAsString(event);
         } catch (JsonProcessingException e) {
             throw new IllegalStateException("Cannot serialize event for topic " + topic, e);
         }
-        outbox.save(new OutboxEvent(topic, orderId.toString(), payload));
+        outbox.save(new OutboxEvent(topic, orderId.toString(), payload,
+                event.getClass().getSimpleName(), schemaVersion));
     }
 }

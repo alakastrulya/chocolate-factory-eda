@@ -43,6 +43,12 @@ public class OutboxPublisher {
             // eventId едет в заголовке сообщения: это метаданные, а не бизнес-данные.
             record.headers().add(KafkaRecords.EVENT_ID_HEADER,
                     event.getEventId().toString().getBytes(StandardCharsets.UTF_8));
+            // Тип и версия формата — тоже метаданные: по ним потребитель понимает,
+            // как читать тело, не заглядывая в него.
+            record.headers().add(KafkaRecords.EVENT_TYPE_HEADER,
+                    event.getEventType().getBytes(StandardCharsets.UTF_8));
+            record.headers().add(KafkaRecords.SCHEMA_VERSION_HEADER,
+                    String.valueOf(event.getSchemaVersion()).getBytes(StandardCharsets.UTF_8));
             try {
                 // .get() = ждём подтверждения от брокера, что сообщение записано.
                 kafka.send(record).get(5, TimeUnit.SECONDS);
@@ -58,8 +64,8 @@ public class OutboxPublisher {
                 return;
             }
             event.markPublished();   // Hibernate сам сделает UPDATE при коммите
-            log.info("Outbox #{} -> {} (key {}, eventId {})",
-                    event.getId(), event.getTopic(), event.getMessageKey(), event.getEventId());
+            log.info("Outbox #{} -> {} ({} v{}, key {}, eventId {})", event.getId(), event.getTopic(),
+                    event.getEventType(), event.getSchemaVersion(), event.getMessageKey(), event.getEventId());
         }
     }
 

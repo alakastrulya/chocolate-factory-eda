@@ -33,7 +33,8 @@ public class OrderController {
      */
     @PostMapping
     public ResponseEntity<CandyOrder> place(@RequestBody PlaceOrderRequest req) {
-        CandyOrder order = orderService.placeOrder(req.customerName(), req.candyType().toUpperCase(), req.quantity());
+        CandyOrder order = orderService.placeOrder(req.customerName(), req.candyType().toUpperCase(),
+                req.quantity(), req.priority());
         return ResponseEntity.status(HttpStatus.ACCEPTED)
                 .header("X-Commit-LSN", replicaReader.currentPrimaryLsn())
                 .body(order);
@@ -50,7 +51,7 @@ public class OrderController {
         List<CandyOrder> created = new ArrayList<>();
         for (int i = 1; i <= req.count(); i++) {
             created.add(orderService.placeOrder(req.customerName() + " #" + i,
-                    req.candyType().toUpperCase(), req.quantity()));
+                    req.candyType().toUpperCase(), req.quantity(), "NORMAL"));
         }
         return created;
     }
@@ -63,8 +64,9 @@ public class OrderController {
                 .orElse(ResponseEntity.notFound().build());
     }
 
+    /** Все заказы или только заказы одного клиента (?customer=...) — по индексу candy_orders_customer_idx. */
     @GetMapping
-    public List<CandyOrder> all() {
-        return repository.findAll();
+    public List<CandyOrder> all(@RequestParam(required = false) String customer) {
+        return customer == null ? repository.findAll() : repository.findByCustomerName(customer);
     }
 }

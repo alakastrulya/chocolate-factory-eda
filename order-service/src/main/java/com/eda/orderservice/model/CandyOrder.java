@@ -14,6 +14,7 @@ public class CandyOrder {
     private String customerName;
     private String candyType;
     private Integer quantity;
+    private String priority;     // NORMAL | EXPRESS (появилось в V3)
 
     @Enumerated(EnumType.STRING)
     private OrderStatus status;
@@ -23,10 +24,11 @@ public class CandyOrder {
 
     protected CandyOrder() { }
 
-    public CandyOrder(String customerName, String candyType, Integer quantity) {
+    public CandyOrder(String customerName, String candyType, Integer quantity, String priority) {
         this.customerName = customerName;
         this.candyType = candyType;
         this.quantity = quantity;
+        this.priority = priority;
         changeStatus(OrderStatus.PENDING, "Waiting for ingredients");
     }
 
@@ -40,6 +42,7 @@ public class CandyOrder {
     public String getCustomerName() { return customerName; }
     public String getCandyType() { return candyType; }
     public Integer getQuantity() { return quantity; }
+    public String getPriority() { return priority; }
     public OrderStatus getStatus() { return status; }
     public String getStatusReason() { return statusReason; }
     public Instant getUpdatedAt() { return updatedAt; }

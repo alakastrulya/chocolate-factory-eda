@@ -31,10 +31,12 @@ public class OrderService {
      * Либо сохраняются обе, либо ни одной. В Kafka событие отправит OutboxPublisher.
      */
     @Transactional
-    public CandyOrder placeOrder(String customerName, String candyType, Integer quantity) {
-        CandyOrder order = repository.save(new CandyOrder(customerName, candyType, quantity));
+    public CandyOrder placeOrder(String customerName, String candyType, Integer quantity, String priority) {
+        String safePriority = "EXPRESS".equalsIgnoreCase(priority) ? "EXPRESS" : "NORMAL";
+        CandyOrder order = repository.save(new CandyOrder(customerName, candyType, quantity, safePriority));
         outbox.add(Events.ORDER_PLACED, order.getId(),
-                new Events.OrderPlaced(order.getId(), customerName, candyType, quantity));
+                new Events.OrderPlaced(order.getId(), customerName, candyType, quantity, safePriority),
+                Events.ORDER_PLACED_SCHEMA_VERSION);
         log.info("Order #{} PENDING -> {} written to outbox", order.getId(), Events.ORDER_PLACED);
         return order;
     }

@@ -182,6 +182,13 @@ Order Service пишет в primary, а отчёты (`GET :8081/api/reports/ord
 
 Демо lag: Postman *8. Replication* → *Pause* → *Place order* → отчёт с реплики заказа не видит, отчёт с `minLsn` видит (`source: primary`) → *Resume* → реплика догнала. `GET /api/replication/status` показывает `bytes_behind`.
 
+## Encoding, партиционирование, индексы, JSONB (этап 4)
+
+- **Версии событий.** У каждого сообщения заголовки `eventId`, `eventType`, `schemaVersion`. `OrderPlaced` v2 получил необязательное поле `priority` (`NORMAL`/`EXPRESS`). Warehouse читает его по схеме v1 и лишнее поле игнорирует (forward compatibility), Notification понимает и v1, и v2 (backward compatibility).
+- **Партиционирование.** `warehouse_db.stock_movements` — RANGE по месяцам (`created_at`), `notification_db.notifications` — HASH по `order_id` на 4 части. Демо: `psql -U postgres -d warehouse_db -f sql/partition-demo.sql`.
+- **Индексы.** `candy_orders(customer_name)` для `GET /api/orders?customer=...`. Демо с 200 000 заказов и `EXPLAIN ANALYZE` (всё откатывается): `psql -U postgres -d orders_db -f sql/explain-demo.sql`.
+- **JSONB.** `warehouse_db.candy_catalog`: атрибуты конфет как JSON-документ + GIN-индекс. `GET :8082/api/catalog?filter={"tags":["premium"]}`.
+
 ## Сброс данных
 
 Остановить сервисы, удалить и заново создать 4 базы (pgAdmin или `dropdb`/`createdb`), запустить сервисы — Flyway создаст таблицы и начальные данные.
